@@ -6,7 +6,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.farimarwat.commons.YoutubeDLRequest
 import com.farimarwat.library.YoutubeDL
 import java.io.File
 import kotlin.concurrent.thread
@@ -54,18 +53,33 @@ class MainActivity : AppCompatActivity() {
             thread {
                 try {
                     val outDir = getExternalFilesDir(null) ?: filesDir
-                    val request = YoutubeDLRequest(url)
-                    request.addOption("-o", File(outDir, "%(title)s.%(ext)s").absolutePath)
+                    val outputTemplate = File(outDir, "%(title)s.%(ext)s").absolutePath
 
-                    YoutubeDL.getInstance().download(request)
+                    val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
+                    val request = requestClass.getConstructor(String::class.java).newInstance(url)
+                    requestClass.getMethod("addOption", String::class.java, String::class.java)
+                        .invoke(request, "-o", outputTemplate)
+
+                    val dl = YoutubeDL.getInstance()
+                    val downloadMethod = dl.javaClass.methods.firstOrNull { it.name == "download" }
+                        ?: throw IllegalStateException("Метод download не найден в YoutubeDL")
+
+                    when (downloadMethod.parameterCount) {
+                        1 -> downloadMethod.invoke(dl, request)
+                        2 -> downloadMethod.invoke(dl, request, null)
+                        3 -> downloadMethod.invoke(dl, request, "download_task", null)
+                        4 -> downloadMethod.invoke(dl, request, "download_task", 0f, null)
+                        else -> throw IllegalStateException("Неожиданная сигнатура download: ${downloadMethod.parameterCount} параметров")
+                    }
 
                     runOnUiThread {
                         statusText.text = "Готово! Файл сохранён в:\n${outDir.absolutePath}"
                         downloadBtn.isEnabled = true
                     }
                 } catch (e: Throwable) {
+                    val cause = e.cause ?: e
                     runOnUiThread {
-                        statusText.text = "Ошибка: ${e.message ?: e::class.java.simpleName}"
+                        statusText.text = "Ошибка: ${cause.message ?: cause::class.java.simpleName}"
                         downloadBtn.isEnabled = true
                     }
                 }
