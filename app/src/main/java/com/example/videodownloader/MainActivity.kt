@@ -6,8 +6,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.farimarwat.youtubedl_android.YoutubeDL
-import com.farimarwat.youtubedl_android.YoutubeDLRequest
+import com.farimarwat.commons.YoutubeDLRequest
+import com.farimarwat.library.YoutubeDL
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
                     val request = YoutubeDLRequest(url).apply {
                         addOption("-o", File(outDir, "%(title)s.%(ext)s").absolutePath)
                     }
-                    YoutubeDL.getInstance().execute(request) { progress, _, _ ->
+                    YoutubeDL.getInstance().execute(request) { progress: Float, _: Long, _: String ->
                         runOnUiThread {
                             statusText.text = "Прогресс: ${progress.toInt()}%"
                         }
