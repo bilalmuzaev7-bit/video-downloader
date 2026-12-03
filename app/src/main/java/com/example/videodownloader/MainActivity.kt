@@ -3,6 +3,7 @@ package com.example.videodownloader
 import android.content.ContentValues
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Bundle
@@ -19,12 +20,24 @@ import com.farimarwat.library.YoutubeDL
 import java.io.File
 import java.io.FileInputStream
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var downloadBtn: Button
+
+    @Volatile
+    private var isDownloading = false
+
+    private val formatCandidates = listOf(
+        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        "best[ext=mp4]/best",
+        null
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,7 +94,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val downloadBtn = Button(this).apply {
+        downloadBtn = Button(this).apply {
             text = "Скачать"
             textSize = 16f
             layoutParams = LinearLayout.LayoutParams(
@@ -110,63 +123,78 @@ class MainActivity : AppCompatActivity() {
         setContentView(scrollView)
 
         downloadBtn.setOnClickListener {
+            if (isDownloading) return@setOnClickListener
+
             val url = extractUrl(urlInput.text.toString())
             if (url.isEmpty()) {
                 setStatus("Вставь корректную ссылку на видео")
                 return@setOnClickListener
             }
 
+            isDownloading = true
             downloadBtn.isEnabled = false
-            setStatus("Скачиваю видео...")
+            setStatus("Подготовка движка...")
 
             thread {
                 val workDir = File(cacheDir, "ydl_work").apply {
                     deleteRecursively()
                     mkdirs()
                 }
-                val startTime = System.currentTimeMillis() - 2000L
+                val startTime = System.currentTimeMillis() - 3000L
 
                 try {
-                    val outTemplate = File(workDir, "video_%(epoch)s.mp4").absolutePath
-
-                    val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
-                    val request = requestClass.getConstructor(String::class.java).newInstance(url)
-                    val addOption = requestClass.getMethod(
-                        "addOption",
-                        String::class.java,
-                        String::class.java
-                    )
-                    addOption.invoke(request, "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
-                    addOption.invoke(request, "--merge-output-format", "mp4")
-                    addOption.invoke(request, "--no-playlist")
-                    addOption.invoke(request, "-o", outTemplate)
-
                     val dl = YoutubeDL.getInstance()
-                    callSixParamDownload(dl, request)
+                    ensureEngineInitialized(dl)
 
-                    val downloaded = findValidVideoFile(workDir, startTime)
-                        ?: throw IllegalStateException(
-                            "Видео не скачалось или файл пустой. Проверь ссылку и интернет/VPN."
-                        )
+                    var validVideo: File? = null
+                    var lastError: Throwable? = null
 
-                    val mp4File = ensureMp4File(downloaded)
+                    for ((attemptIdx, fmt) in formatCandidates.withIndex()) {
+                        runOnUiThread {
+                            setStatus("Скачиваю видео (попытка ${attemptIdx + 1}/${formatCandidates.size})...")
+                        }
 
-                    runOnUiThread {
-                        setStatus("Сохраняю в Галерею...")
+                        try {
+                            val outTemplate = File(workDir, "video_${attemptIdx}_%(epoch)s.mp4").absolutePath
+                            val request = createDownloadRequest(url, outTemplate, fmt)
+                            invokeYoutubeDownload(dl, request)
+
+                            val found = findValidVideoFile(workDir, startTime)
+                            if (found != null && isPlayableVideo(found)) {
+                                validVideo = found
+                                break
+                            }
+                        } catch (e: Throwable) {
+                            lastError = unwrapThrowable(e)
+                        }
                     }
 
-                    val galleryPath = saveVideoToGallery(mp4File)
-                    workDir.deleteRecursively()
+                    val targetVideo = validVideo
+                        ?: throw (lastError ?: IllegalStateException(
+                            "Не удалось скачать воспроизводимое видео. Проверь ссылку, интернет/VPN и доступность ролика."
+                        ))
+
+                    val mp4File = ensureMp4File(targetVideo)
 
                     runOnUiThread {
-                        setStatus("Готово! Видео в Галерее:\n$galleryPath")
-                        downloadBtn.isEnabled = true
+                        setStatus("Сохраняю MP4 в Галерею...")
+                    }
+
+                    val galleryPath = saveVideoToGalleryOnly(mp4File)
+
+                    runOnUiThread {
+                        setStatus("Готово! Сохранено в Галерею:\n$galleryPath")
                     }
                 } catch (e: Throwable) {
-                    workDir.deleteRecursively()
                     val cause = unwrapThrowable(e)
+                    val msg = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.java.simpleName
                     runOnUiThread {
-                        setStatus("Ошибка: ${cause::class.java.simpleName} — ${cause.message ?: ""}")
+                        setStatus("Ошибка: $msg")
+                    }
+                } finally {
+                    workDir.deleteRecursively()
+                    isDownloading = false
+                    runOnUiThread {
                         downloadBtn.isEnabled = true
                     }
                 }
@@ -181,7 +209,7 @@ class MainActivity : AppCompatActivity() {
     private fun extractUrl(raw: String): String {
         val trimmed = raw.trim()
         val match = Regex("https?://\\S+").find(trimmed)
-        return match?.value?.trimEnd(',', '.', ';', ')', ']') ?: ""
+        return match?.value?.trimEnd(',', '.', ';', ')', ']', '"', '\'') ?: ""
     }
 
     private fun unwrapThrowable(t: Throwable): Throwable {
@@ -192,46 +220,175 @@ class MainActivity : AppCompatActivity() {
         return cur ?: t
     }
 
-    private fun createNoopKotlinFunction(className: String): Any {
-        val fnClass = Class.forName(className)
-        return Proxy.newProxyInstance(
-            fnClass.classLoader,
-            arrayOf(fnClass)
-        ) { _, method, _ ->
-            when (method.returnType) {
-                Boolean::class.java, java.lang.Boolean::class.java -> false
-                Int::class.java, java.lang.Integer::class.java -> 0
-                Long::class.java, java.lang.Long::class.java -> 0L
-                Float::class.java, java.lang.Float::class.java -> 0f
-                Double::class.java, java.lang.Double::class.java -> 0.0
-                else -> Unit
+    private fun ensureEngineInitialized(dl: YoutubeDL) {
+        val initMethods = dl.javaClass.methods.filter { it.name == "init" }
+        for (m in initMethods) {
+            try {
+                when (m.parameterCount) {
+                    0 -> {
+                        m.invoke(dl)
+                        return
+                    }
+                    1 -> {
+                        val p0 = m.parameterTypes[0]
+                        if (p0.isInstance(applicationContext)) {
+                            m.invoke(dl, applicationContext)
+                            return
+                        }
+                        if (p0.isInstance(this)) {
+                            m.invoke(dl, this)
+                            return
+                        }
+                    }
+                    2 -> {
+                        val p0 = m.parameterTypes[0]
+                        val p1 = m.parameterTypes[1]
+                        val ctx = if (p0.isInstance(applicationContext)) applicationContext else null
+                        val second = when {
+                            p1.isInstance(applicationContext) -> applicationContext
+                            p1 == String::class.java -> filesDir.absolutePath
+                            else -> null
+                        }
+                        if (ctx != null) {
+                            m.invoke(dl, ctx, second)
+                            return
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Если уже инициализировано — продолжаем
             }
         }
     }
 
-    private fun callSixParamDownload(dl: YoutubeDL, request: Any) {
-        val method = dl.javaClass.methods.firstOrNull {
-            it.name == "download" && it.parameterCount == 6
-        } ?: throw IllegalStateException("Метод download с 6 параметрами не найден")
+    private fun createDownloadRequest(url: String, outputTemplate: String, formatSpec: String?): Any {
+        val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
+        val request = requestClass.getConstructor(String::class.java).newInstance(url)
+        val addOption = requestClass.getMethod(
+            "addOption",
+            String::class.java,
+            String::class.java
+        )
+        if (!formatSpec.isNullOrBlank()) {
+            addOption.invoke(request, "-f", formatSpec)
+        }
+        addOption.invoke(request, "--merge-output-format", "mp4")
+        addOption.invoke(request, "--no-playlist")
+        addOption.invoke(request, "-o", outputTemplate)
+        return request
+    }
 
-        val fn3 = createNoopKotlinFunction("kotlin.jvm.functions.Function3")
-        val fn1Progress = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
-        val fn1Extra1 = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
-        val fn1Extra2 = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
+    private fun createFlexFunctionProxy(className: String): Any? {
+        return try {
+            val fnClass = Class.forName(className)
+            Proxy.newProxyInstance(
+                fnClass.classLoader,
+                arrayOf(fnClass)
+            ) { _, method, args ->
+                if (method.name == "onProgress" && args != null && args.isNotEmpty()) {
+                    val first = args[0]
+                    if (first is Number) {
+                        val pct = first.toFloat().toInt().coerceIn(0, 100)
+                        runOnUiThread {
+                            setStatus("Скачиваю видео: $pct%")
+                        }
+                    }
+                }
+                defaultReturnValue(method.returnType)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
-        val args = method.parameterTypes.mapIndexed { idx, type ->
-            when (idx) {
-                0 -> request
-                1 -> "dl_task"
-                2 -> if (type.isInstance(fn3)) fn3 else null
-                3 -> if (type.isInstance(fn1Progress)) fn1Progress else null
-                4 -> if (type.isInstance(fn1Extra1)) fn1Extra1 else null
-                5 -> if (type.isInstance(fn1Extra2)) fn1Extra2 else null
+    private fun defaultReturnValue(returnType: Class<*>): Any? {
+        return when (returnType) {
+            Void.TYPE -> null
+            Boolean::class.java, java.lang.Boolean::class.java -> false
+            Byte::class.java, java.lang.Byte::class.java -> 0.toByte()
+            Short::class.java, java.lang.Short::class.java -> 0.toShort()
+            Int::class.java, java.lang.Integer::class.java -> 0
+            Long::class.java, java.lang.Long::class.java -> 0L
+            Float::class.java, java.lang.Float::class.java -> 0f
+            Double::class.java, java.lang.Double::class.java -> 0.0
+            Char::class.java, java.lang.Character::class.java -> '\u0000'
+            else -> {
+                if (returnType.name == "kotlin.Unit") {
+                    Unit
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private fun invokeYoutubeDownload(dl: YoutubeDL, request: Any) {
+        val methods = dl.javaClass.methods.filter { it.name == "download" }
+        if (methods.isEmpty()) {
+            throw IllegalStateException("Метод download не найден в YoutubeDL")
+        }
+
+        val ordered = methods.sortedWith(
+            compareBy<Method> { if (it.parameterCount == 6) 0 else 1 }
+                .thenBy { it.parameterCount }
+        )
+
+        val fn3 = createFlexFunctionProxy("kotlin.jvm.functions.Function3")
+        val fn2 = createFlexFunctionProxy("kotlin.jvm.functions.Function2")
+        val fn1 = createFlexFunctionProxy("kotlin.jvm.functions.Function1")
+
+        var lastError: Throwable? = null
+        for (method in ordered) {
+            try {
+                val args = buildArgsForDownloadMethod(method, request, fn3, fn2, fn1)
+                method.invoke(dl, *args)
+                return
+            } catch (e: Throwable) {
+                lastError = unwrapThrowable(e)
+            }
+        }
+        throw lastError ?: IllegalStateException("Не удалось вызвать YoutubeDL.download")
+    }
+
+    private fun buildArgsForDownloadMethod(
+        method: Method,
+        request: Any,
+        fn3: Any?,
+        fn2: Any?,
+        fn1: Any?
+    ): Array<Any?> {
+        var fn1Used = 0
+        return method.parameterTypes.mapIndexed { index, paramType ->
+            when {
+                paramType.isInstance(request) -> request
+                paramType == String::class.java -> "dl_${System.currentTimeMillis()}"
+                paramType.name.contains("Function3") -> fn3 ?: createInterfaceNoop(paramType)
+                paramType.name.contains("Function2") -> fn2 ?: createInterfaceNoop(paramType)
+                paramType.name.contains("Function1") -> {
+                    fn1Used++
+                    fn1 ?: createInterfaceNoop(paramType)
+                }
+                paramType.isInterface -> createInterfaceNoop(paramType)
+                paramType == Int::class.java || paramType == java.lang.Integer::class.java -> 0
+                paramType == Long::class.java || paramType == java.lang.Long::class.java -> 0L
+                paramType == Float::class.java || paramType == java.lang.Float::class.java -> 0f
+                paramType == Double::class.java || paramType == java.lang.Double::class.java -> 0.0
+                paramType == Boolean::class.java || paramType == java.lang.Boolean::class.java -> false
+                index == 0 -> request
                 else -> null
             }
         }.toTypedArray()
+    }
 
-        method.invoke(dl, *args)
+    private fun createInterfaceNoop(iface: Class<*>): Any? {
+        return try {
+            Proxy.newProxyInstance(
+                iface.classLoader,
+                arrayOf(iface)
+            ) { _, method, _ -> defaultReturnValue(method.returnType) }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun findValidVideoFile(dir: File, minModifiedMs: Long): File? {
@@ -250,13 +407,32 @@ class MainActivity : AppCompatActivity() {
             .maxByOrNull { it.length() }
     }
 
+    private fun isPlayableVideo(file: File): Boolean {
+        if (!file.exists() || file.length() <= 100_000L) return false
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+            val durationStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            val durationMs = durationStr?.toLongOrNull() ?: 0L
+            (hasVideo == "yes" || hasVideo == null) && durationMs > 0L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun ensureMp4File(file: File): File {
         if (file.name.lowercase().endsWith(".mp4")) return file
         val target = File(file.parentFile, "${file.nameWithoutExtension}.mp4")
         return if (file.renameTo(target)) target else file
     }
 
-    private fun saveVideoToGallery(sourceFile: File): String {
+    private fun saveVideoToGalleryOnly(sourceFile: File): String {
         val fileName = if (sourceFile.name.lowercase().endsWith(".mp4")) {
             sourceFile.name
         } else {
@@ -274,7 +450,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Не удалось создать запись в MediaStore")
+                ?: throw IllegalStateException("Не удалось создать запись в Галерее")
 
             try {
                 resolver.openOutputStream(uri)?.use { out ->
