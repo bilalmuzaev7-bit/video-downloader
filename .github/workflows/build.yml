@@ -23,16 +23,21 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Inspect youtubedl-boom classes
-        run: |
-          find "$HOME/.gradle" -name "*youtubedl*" -print
-          for jar in $(find "$HOME/.gradle" -name "classes.jar" -path "*youtubedl*"); do
-            echo "=== $jar ==="
-            unzip -l "$jar" | grep -i "youtubedl" || true
-          done
-
       - name: Build Debug APK
         run: ./gradlew assembleDebug
+
+      - name: Inspect youtubedl-boom classes
+        if: always()
+        run: |
+          if [ -d "$HOME/.gradle" ]; then
+            find "$HOME/.gradle" -name "*youtubedl*" -print || true
+            for jar in $(find "$HOME/.gradle" -name "classes.jar" -path "*youtubedl*" 2>/dev/null || true); do
+              echo "=== $jar ==="
+              unzip -l "$jar" | grep -i -E "youtubedl|farimarwat|yausername" || true
+            done
+          else
+            echo "No $HOME/.gradle directory found"
+          fi
 
       - name: Upload APK artifact
         if: always()
