@@ -18,11 +18,12 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 80, 40, 40)
+            setPadding(48, 96, 48, 48)
         }
 
         val urlInput = EditText(this).apply {
             hint = "Вставь ссылку на видео"
+            setSingleLine(true)
         }
 
         val downloadBtn = Button(this).apply {
@@ -30,7 +31,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val statusText = TextView(this).apply {
-            setPadding(0, 32, 0, 0)
+            setPadding(0, 36, 0, 0)
+            textSize = 15f
             text = "Готово к работе"
         }
 
@@ -42,35 +44,28 @@ class MainActivity : AppCompatActivity() {
         downloadBtn.setOnClickListener {
             val url = urlInput.text.toString().trim()
             if (url.isEmpty()) {
-                statusText.text = "Сначала вставь ссылку"
+                statusText.text = "Сначала вставь ссылку на видео"
                 return@setOnClickListener
             }
 
             downloadBtn.isEnabled = false
-            statusText.text = "Скачиваю..."
+            statusText.text = "Запускаю загрузку..."
 
             thread {
                 try {
                     val outDir = getExternalFilesDir(null) ?: filesDir
-                    val request = YoutubeDLRequest(url).apply {
-                        addOption("-o", File(outDir, "%(title)s.%(ext)s").absolutePath)
-                    }
-                    YoutubeDL.getInstance().download(
-                        request = request,
-                        processId = "download_task",
-                        callback = { progress: Float, _: Long, _: String ->
-                            runOnUiThread {
-                                statusText.text = "Прогресс: ${progress.toInt()}%"
-                            }
-                        }
-                    )
+                    val request = YoutubeDLRequest(url)
+                    request.addOption("-o", File(outDir, "%(title)s.%(ext)s").absolutePath)
+
+                    YoutubeDL.getInstance().download(request)
+
                     runOnUiThread {
-                        statusText.text = "Готово! Сохранено в:\n${outDir.absolutePath}"
+                        statusText.text = "Готово! Файл сохранён в:\n${outDir.absolutePath}"
                         downloadBtn.isEnabled = true
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     runOnUiThread {
-                        statusText.text = "Ошибка: ${e.message}"
+                        statusText.text = "Ошибка: ${e.message ?: e::class.java.simpleName}"
                         downloadBtn.isEnabled = true
                     }
                 }
