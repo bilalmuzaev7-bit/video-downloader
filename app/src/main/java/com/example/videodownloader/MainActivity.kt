@@ -55,11 +55,15 @@ class MainActivity : AppCompatActivity() {
                     val request = YoutubeDLRequest(url).apply {
                         addOption("-o", File(outDir, "%(title)s.%(ext)s").absolutePath)
                     }
-                    YoutubeDL.getInstance().execute(request) { progress: Float, _: Long, _: String ->
-                        runOnUiThread {
-                            statusText.text = "Прогресс: ${progress.toInt()}%"
+                    YoutubeDL.getInstance().download(
+                        request = request,
+                        processId = "download_task",
+                        callback = { progress: Float, _: Long, _: String ->
+                            runOnUiThread {
+                                statusText.text = "Прогресс: ${progress.toInt()}%"
+                            }
                         }
-                    }
+                    )
                     runOnUiThread {
                         statusText.text = "Готово! Сохранено в:\n${outDir.absolutePath}"
                         downloadBtn.isEnabled = true
