@@ -20,7 +20,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -96,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         statusText = TextView(this).apply {
             text = "Готово к работе"
             setTextColor(Color.DKGRAY)
-            textSize = 15f
+            textSize = 14f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -118,7 +117,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             downloadBtn.isEnabled = false
-            setStatus("Инициализация и загрузка...")
+            setStatus("Скачиваю видео...")
 
             thread {
                 val workDir = File(cacheDir, "ydl_work").apply {
@@ -143,14 +142,11 @@ class MainActivity : AppCompatActivity() {
                     addOption.invoke(request, "-o", outTemplate)
 
                     val dl = YoutubeDL.getInstance()
-                    runOnUiThread {
-                        setStatus("Скачиваю видео...")
-                    }
-                    invokeDownloadBlocking(dl, request)
+                    callDownload(dl, request)
 
                     val downloaded = findValidVideoFile(workDir, startTime)
                         ?: throw IllegalStateException(
-                            "Видео не скачалось или файл пустой. Проверь ссылку, интернет/VPN и доступность видео."
+                            "Видео не скачалось или файл пустой. Проверь ссылку и интернет/VPN."
                         )
 
                     val mp4File = ensureMp4File(downloaded)
@@ -163,15 +159,26 @@ class MainActivity : AppCompatActivity() {
                     workDir.deleteRecursively()
 
                     runOnUiThread {
-                        setStatus("Готово! Видео добавлено в Галерею:\n$galleryPath")
+                        setStatus("Готово! Видео в Галерее:\n$galleryPath")
                         downloadBtn.isEnabled = true
                     }
                 } catch (e: Throwable) {
                     workDir.deleteRecursively()
                     val cause = unwrapThrowable(e)
-                    val details = buildErrorMessage(cause)
+                    val sigs = try {
+                        YoutubeDL.getInstance().javaClass.methods
+                            .filter { it.name == "download" }
+                            .joinToString("\n") { m ->
+                                "download(${m.parameterTypes.joinToString(", ") { it.simpleName }})"
+                            }
+                    } catch (_: Throwable) {
+                        ""
+                    }
                     runOnUiThread {
-                        setStatus("Ошибка: $details")
+                        setStatus(
+                            "Ошибка: ${cause::class.java.simpleName} — ${cause.message ?: ""}" +
+                                if (sigs.isNotEmpty()) "\n\nСигнатуры:\n$sigs" else ""
+                        )
                         downloadBtn.isEnabled = true
                     }
                 }
@@ -197,10 +204,52 @@ class MainActivity : AppCompatActivity() {
         return cur ?: t
     }
 
-    private fun buildErrorMessage(t: Throwable): String {
-        val msg = t.message?.takeIf { it.isNotBlank() }
-        val name = t::class.java.simpleName
-        return if (msg != null) "$name — $msg" else name
+    private fun callDownload(dl: YoutubeDL, request: Any) {
+        val methods = dl.javaClass.methods.filter { it.name == "download" }
+        if (methods.isEmpty()) {
+            throw IllegalStateException("Метод download не найден в YoutubeDL")
+        }
+
+        // Пробуем сначала метод на 6 параметров, затем остальные по возрастанию числа параметров
+        val ordered = methods.sortedWith(
+            compareBy<Method> { if (it.parameterCount == 6) 0 else 1 }
+                .thenBy { it.parameterCount }
+        )
+
+        var lastError: Throwable? = null
+        for (method in ordered) {
+            try {
+                val args = buildSimpleArgs(method, request)
+                method.invoke(dl, *args)
+                return
+            } catch (e: Throwable) {
+                lastError = unwrapThrowable(e)
+            }
+        }
+        throw lastError ?: IllegalStateException("Не удалось вызвать download")
+    }
+
+    private fun buildSimpleArgs(method: Method, request: Any): Array<Any?> {
+        var usedRequest = false
+        var usedProcessId = false
+        return method.parameterTypes.map { type ->
+            when {
+                !usedRequest && type.isInstance(request) -> {
+                    usedRequest = true
+                    request
+                }
+                !usedProcessId && type == String::class.java -> {
+                    usedProcessId = true
+                    "dl_task"
+                }
+                type == Int::class.java || type == java.lang.Integer::class.java -> 0
+                type == Long::class.java || type == java.lang.Long::class.java -> 0L
+                type == Float::class.java || type == java.lang.Float::class.java -> 0f
+                type == Double::class.java || type == java.lang.Double::class.java -> 0.0
+                type == Boolean::class.java || type == java.lang.Boolean::class.java -> false
+                else -> null
+            }
+        }.toTypedArray()
     }
 
     private fun findValidVideoFile(dir: File, minModifiedMs: Long): File? {
@@ -293,45 +342,5 @@ class MainActivity : AppCompatActivity() {
             )
             return dest.absolutePath
         }
-    }
-
-    private fun invokeDownloadBlocking(dl: YoutubeDL, request: Any) {
-        val methods = dl.javaClass.methods.filter { it.name == "download" }
-        val chosen = methods.firstOrNull { it.parameterCount == 6 }
-            ?: methods.minByOrNull { it.parameterCount }
-            ?: throw IllegalStateException("Метод download не найден")
-
-        val args = buildBlockingArgs(chosen, request)
-        chosen.invoke(dl, *args)
-    }
-
-    private fun buildBlockingArgs(method: Method, request: Any): Array<Any?> {
-        return method.parameterTypes.mapIndexed { index, paramType ->
-            when {
-                paramType.isInstance(request) -> request
-                paramType == String::class.java -> "download_job"
-                paramType == Float::class.java || paramType == java.lang.Float::class.java -> 0f
-                paramType == Double::class.java || paramType == java.lang.Double::class.java -> 0.0
-                paramType == Int::class.java || paramType == java.lang.Integer::class.java -> 0
-                paramType == Long::class.java || paramType == java.lang.Long::class.java -> 0L
-                paramType == Boolean::class.java || paramType == java.lang.Boolean::class.java -> false
-                paramType.isInterface -> Proxy.newProxyInstance(
-                    paramType.classLoader,
-                    arrayOf(paramType)
-                ) { _, m, mArgs ->
-                    if (m.name == "onProgress" && mArgs != null && mArgs.isNotEmpty()) {
-                        val p = mArgs[0]
-                        if (p is Number) {
-                            runOnUiThread {
-                                setStatus("Скачиваю видео: ${p.toFloat().toInt()}%")
-                            }
-                        }
-                    }
-                    null
-                }
-                index == 0 -> request
-                else -> null
-            }
-        }.toTypedArray()
     }
 }
