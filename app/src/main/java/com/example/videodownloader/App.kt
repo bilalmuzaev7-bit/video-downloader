@@ -12,7 +12,9 @@ class App : Application() {
         try {
             YoutubeDL.getInstance().init(this)
         } catch (e: YoutubeDLException) {
-            Log.e("App", "Failed to initialize YoutubeDL", e)
+            Log.e("App", "YoutubeDL init failed", e)
+        } catch (e: Exception) {
+            Log.e("App", "Unexpected init error", e)
         }
     }
 }
