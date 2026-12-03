@@ -2,8 +2,8 @@ package com.example.videodownloader
 
 import android.app.Application
 import android.util.Log
-import com.farimarwat.youtubedl_android.YoutubeDL
-import com.farimarwat.youtubedl_android.YoutubeDLException
+import com.farimarwat.library.YoutubeDL
+import com.farimarwat.library.YoutubeDLException
 
 class App : Application() {
 
