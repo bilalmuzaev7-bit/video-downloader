@@ -1,8 +1,13 @@
 package com.example.videodownloader
 
+import android.content.ContentValues
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -12,6 +17,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.farimarwat.library.YoutubeDL
 import java.io.File
+import java.io.FileInputStream
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
@@ -100,23 +106,44 @@ class MainActivity : AppCompatActivity() {
             }
 
             downloadBtn.isEnabled = false
-            statusText.text = "Запускаю загрузку..."
+            statusText.text = "Скачиваю видео в MP4..."
 
             thread {
                 try {
-                    val outDir = getExternalFilesDir(null) ?: filesDir
-                    val outputTemplate = File(outDir, "%(title)s.%(ext)s").absolutePath
+                    val tempDir = File(cacheDir, "dl_tmp").apply {
+                        deleteRecursively()
+                        mkdirs()
+                    }
+                    val outputTemplate = File(tempDir, "video_%(epoch)s.mp4").absolutePath
 
                     val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
                     val request = requestClass.getConstructor(String::class.java).newInstance(url)
-                    requestClass.getMethod("addOption", String::class.java, String::class.java)
-                        .invoke(request, "-o", outputTemplate)
+                    val addOption = requestClass.getMethod(
+                        "addOption",
+                        String::class.java,
+                        String::class.java
+                    )
+                    addOption.invoke(request, "-f", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b")
+                    addOption.invoke(request, "--merge-output-format", "mp4")
+                    addOption.invoke(request, "-o", outputTemplate)
 
                     val dl = YoutubeDL.getInstance()
                     invokeDownload(dl, request)
 
+                    val downloadedFile = findDownloadedFile(tempDir)
+                        ?: throw IllegalStateException("Файл после скачивания не найден")
+
+                    val finalMp4 = ensureMp4Extension(downloadedFile)
+
                     runOnUiThread {
-                        statusText.text = "Готово! Файл сохранён в:\n${outDir.absolutePath}"
+                        statusText.text = "Сохраняю в Галерею..."
+                    }
+
+                    val savedLocation = saveToGalleryOnly(finalMp4)
+                    tempDir.deleteRecursively()
+
+                    runOnUiThread {
+                        statusText.text = "Готово! Сохранено в Галерею:\n$savedLocation"
                         downloadBtn.isEnabled = true
                     }
                 } catch (e: Throwable) {
@@ -127,6 +154,89 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun findDownloadedFile(dir: File): File? {
+        val files = dir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+            ?.sortedByDescending { it.lastModified() }
+        return files?.firstOrNull()
+    }
+
+    private fun ensureMp4Extension(file: File): File {
+        if (file.name.lowercase().endsWith(".mp4")) return file
+        val target = File(file.parentFile, file.nameWithoutExtension + ".mp4")
+        return if (file.renameTo(target)) target else file
+    }
+
+    private fun saveToGalleryOnly(sourceFile: File): String {
+        val displayName = if (sourceFile.name.lowercase().endsWith(".mp4")) {
+            sourceFile.name
+        } else {
+            "${sourceFile.name}.mp4"
+        }
+        val galleryRelativeDir = "${Environment.DIRECTORY_MOVIES}/VideoDownloader"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, galleryRelativeDir)
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Не удалось создать видеозапись в Галерее")
+
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out)
+                    }
+                } ?: throw IllegalStateException("Не удалось открыть поток записи в Галерею")
+
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+
+            @Suppress("DEPRECATION")
+            val publicVideoPath = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "VideoDownloader/$displayName"
+            ).absolutePath
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(publicVideoPath),
+                arrayOf("video/mp4"),
+                null
+            )
+
+            return "$galleryRelativeDir/$displayName"
+        } else {
+            @Suppress("DEPRECATION")
+            val galleryDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "VideoDownloader"
+            ).apply { mkdirs() }
+            val destFile = File(galleryDir, displayName)
+            sourceFile.inputStream().use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(destFile.absolutePath),
+                arrayOf("video/mp4"),
+                null
+            )
+            return destFile.absolutePath
         }
     }
 
@@ -165,17 +275,7 @@ class MainActivity : AppCompatActivity() {
                 paramType.isInterface -> Proxy.newProxyInstance(
                     paramType.classLoader,
                     arrayOf(paramType)
-                ) { _, m, mArgs ->
-                    if (m.name == "onProgress" && mArgs != null && mArgs.isNotEmpty()) {
-                        val p = mArgs[0]
-                        if (p is Number) {
-                            runOnUiThread {
-                                findViewById<TextView>(android.R.id.text1)
-                            }
-                        }
-                    }
-                    null
-                }
+                ) { _, _, _ -> null }
                 index == 0 -> request
                 else -> null
             }
