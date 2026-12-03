@@ -19,7 +19,7 @@ import com.farimarwat.library.YoutubeDL
 import java.io.File
 import java.io.FileInputStream
 import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -142,7 +142,7 @@ class MainActivity : AppCompatActivity() {
                     addOption.invoke(request, "-o", outTemplate)
 
                     val dl = YoutubeDL.getInstance()
-                    callDownload(dl, request)
+                    callSixParamDownload(dl, request)
 
                     val downloaded = findValidVideoFile(workDir, startTime)
                         ?: throw IllegalStateException(
@@ -165,20 +165,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Throwable) {
                     workDir.deleteRecursively()
                     val cause = unwrapThrowable(e)
-                    val sigs = try {
-                        YoutubeDL.getInstance().javaClass.methods
-                            .filter { it.name == "download" }
-                            .joinToString("\n") { m ->
-                                "download(${m.parameterTypes.joinToString(", ") { it.simpleName }})"
-                            }
-                    } catch (_: Throwable) {
-                        ""
-                    }
                     runOnUiThread {
-                        setStatus(
-                            "Ошибка: ${cause::class.java.simpleName} — ${cause.message ?: ""}" +
-                                if (sigs.isNotEmpty()) "\n\nСигнатуры:\n$sigs" else ""
-                        )
+                        setStatus("Ошибка: ${cause::class.java.simpleName} — ${cause.message ?: ""}")
                         downloadBtn.isEnabled = true
                     }
                 }
@@ -204,52 +192,46 @@ class MainActivity : AppCompatActivity() {
         return cur ?: t
     }
 
-    private fun callDownload(dl: YoutubeDL, request: Any) {
-        val methods = dl.javaClass.methods.filter { it.name == "download" }
-        if (methods.isEmpty()) {
-            throw IllegalStateException("Метод download не найден в YoutubeDL")
-        }
-
-        // Пробуем сначала метод на 6 параметров, затем остальные по возрастанию числа параметров
-        val ordered = methods.sortedWith(
-            compareBy<Method> { if (it.parameterCount == 6) 0 else 1 }
-                .thenBy { it.parameterCount }
-        )
-
-        var lastError: Throwable? = null
-        for (method in ordered) {
-            try {
-                val args = buildSimpleArgs(method, request)
-                method.invoke(dl, *args)
-                return
-            } catch (e: Throwable) {
-                lastError = unwrapThrowable(e)
+    private fun createNoopKotlinFunction(className: String): Any {
+        val fnClass = Class.forName(className)
+        return Proxy.newProxyInstance(
+            fnClass.classLoader,
+            arrayOf(fnClass)
+        ) { _, method, _ ->
+            when (method.returnType) {
+                Boolean::class.java, java.lang.Boolean::class.java -> false
+                Int::class.java, java.lang.Integer::class.java -> 0
+                Long::class.java, java.lang.Long::class.java -> 0L
+                Float::class.java, java.lang.Float::class.java -> 0f
+                Double::class.java, java.lang.Double::class.java -> 0.0
+                else -> Unit
             }
         }
-        throw lastError ?: IllegalStateException("Не удалось вызвать download")
     }
 
-    private fun buildSimpleArgs(method: Method, request: Any): Array<Any?> {
-        var usedRequest = false
-        var usedProcessId = false
-        return method.parameterTypes.map { type ->
-            when {
-                !usedRequest && type.isInstance(request) -> {
-                    usedRequest = true
-                    request
-                }
-                !usedProcessId && type == String::class.java -> {
-                    usedProcessId = true
-                    "dl_task"
-                }
-                type == Int::class.java || type == java.lang.Integer::class.java -> 0
-                type == Long::class.java || type == java.lang.Long::class.java -> 0L
-                type == Float::class.java || type == java.lang.Float::class.java -> 0f
-                type == Double::class.java || type == java.lang.Double::class.java -> 0.0
-                type == Boolean::class.java || type == java.lang.Boolean::class.java -> false
+    private fun callSixParamDownload(dl: YoutubeDL, request: Any) {
+        val method = dl.javaClass.methods.firstOrNull {
+            it.name == "download" && it.parameterCount == 6
+        } ?: throw IllegalStateException("Метод download с 6 параметрами не найден")
+
+        val fn3 = createNoopKotlinFunction("kotlin.jvm.functions.Function3")
+        val fn1Progress = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
+        val fn1Extra1 = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
+        val fn1Extra2 = createNoopKotlinFunction("kotlin.jvm.functions.Function1")
+
+        val args = method.parameterTypes.mapIndexed { idx, type ->
+            when (idx) {
+                0 -> request
+                1 -> "dl_task"
+                2 -> if (type.isInstance(fn3)) fn3 else null
+                3 -> if (type.isInstance(fn1Progress)) fn1Progress else null
+                4 -> if (type.isInstance(fn1Extra1)) fn1Extra1 else null
+                5 -> if (type.isInstance(fn1Extra2)) fn1Extra2 else null
                 else -> null
             }
         }.toTypedArray()
+
+        method.invoke(dl, *args)
     }
 
     private fun findValidVideoFile(dir: File, minModifiedMs: Long): File? {
