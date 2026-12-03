@@ -12,7 +12,12 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.farimarwat.library.YoutubeDL
 import java.io.File
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 class MainActivity : AppCompatActivity() {
 
@@ -21,6 +26,7 @@ class MainActivity : AppCompatActivity() {
 
         val scrollView = ScrollView(this).apply {
             setBackgroundColor(Color.WHITE)
+            fitsSystemWindows = true
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -29,7 +35,7 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 64, 48, 64)
+            setPadding(48, 120, 48, 64)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -54,6 +60,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
+                topMargin = 24
                 bottomMargin = 32
             }
         }
@@ -106,16 +113,7 @@ class MainActivity : AppCompatActivity() {
                         .invoke(request, "-o", outputTemplate)
 
                     val dl = YoutubeDL.getInstance()
-                    val downloadMethod = dl.javaClass.methods.firstOrNull { it.name == "download" }
-                        ?: throw IllegalStateException("Метод download не найден в YoutubeDL")
-
-                    when (downloadMethod.parameterCount) {
-                        1 -> downloadMethod.invoke(dl, request)
-                        2 -> downloadMethod.invoke(dl, request, null)
-                        3 -> downloadMethod.invoke(dl, request, "download_task", null)
-                        4 -> downloadMethod.invoke(dl, request, "download_task", 0f, null)
-                        else -> throw IllegalStateException("Неожиданная сигнатура download: ${downloadMethod.parameterCount} параметров")
-                    }
+                    invokeDownload(dl, request)
 
                     runOnUiThread {
                         statusText.text = "Готово! Файл сохранён в:\n${outDir.absolutePath}"
@@ -130,5 +128,57 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun invokeDownload(dl: YoutubeDL, request: Any) {
+        val methods = dl.javaClass.methods.filter { it.name == "download" }
+        val sixParamMethod = methods.firstOrNull { it.parameterCount == 6 }
+
+        if (sixParamMethod != null) {
+            val args = buildArgsForMethod(sixParamMethod, request)
+            sixParamMethod.invoke(dl, *args)
+            return
+        }
+
+        val fallbackMethod = methods.minByOrNull { it.parameterCount }
+            ?: throw IllegalStateException("Метод download не найден в YoutubeDL")
+        val args = buildArgsForMethod(fallbackMethod, request)
+        fallbackMethod.invoke(dl, *args)
+    }
+
+    private fun buildArgsForMethod(method: Method, request: Any): Array<Any?> {
+        return method.parameterTypes.mapIndexed { index, paramType ->
+            when {
+                paramType.isInstance(request) -> request
+                paramType == String::class.java -> "download_task"
+                paramType == Float::class.java || paramType == java.lang.Float::class.java -> 0f
+                paramType == Double::class.java || paramType == java.lang.Double::class.java -> 0.0
+                paramType == Int::class.java || paramType == java.lang.Integer::class.java -> 0
+                paramType == Long::class.java || paramType == java.lang.Long::class.java -> 0L
+                paramType == Boolean::class.java || paramType == java.lang.Boolean::class.java -> false
+                paramType == Continuation::class.java -> object : Continuation<Any?> {
+                    override val context: CoroutineContext = EmptyCoroutineContext
+                    override fun resumeWith(result: Result<Any?>) {
+                        result.exceptionOrNull()?.let { throw it }
+                    }
+                }
+                paramType.isInterface -> Proxy.newProxyInstance(
+                    paramType.classLoader,
+                    arrayOf(paramType)
+                ) { _, m, mArgs ->
+                    if (m.name == "onProgress" && mArgs != null && mArgs.isNotEmpty()) {
+                        val p = mArgs[0]
+                        if (p is Number) {
+                            runOnUiThread {
+                                findViewById<TextView>(android.R.id.text1)
+                            }
+                        }
+                    }
+                    null
+                }
+                index == 0 -> request
+                else -> null
+            }
+        }.toTypedArray()
     }
 }
