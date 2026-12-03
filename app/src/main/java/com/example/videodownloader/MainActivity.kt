@@ -18,12 +18,17 @@ import androidx.appcompat.app.AppCompatActivity
 import com.farimarwat.library.YoutubeDL
 import java.io.File
 import java.io.FileInputStream
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : AppCompatActivity() {
 
@@ -99,7 +104,14 @@ class MainActivity : AppCompatActivity() {
         setContentView(scrollView)
 
         downloadBtn.setOnClickListener {
-            val url = urlInput.text.toString().trim()
+            val rawUrl = urlInput.text.toString().trim()
+            val url = if (rawUrl.startsWith("http")) {
+                rawUrl
+            } else {
+                val idx = rawUrl.indexOf("http")
+                if (idx >= 0) rawUrl.substring(idx) else rawUrl
+            }
+
             if (url.isEmpty()) {
                 statusText.text = "Сначала вставь ссылку на видео"
                 return@setOnClickListener
@@ -109,12 +121,14 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Скачиваю видео в MP4..."
 
             thread {
+                val tempDir = File(cacheDir, "dl_tmp").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
+                val startTime = System.currentTimeMillis() - 3000L
+
                 try {
-                    val tempDir = File(cacheDir, "dl_tmp").apply {
-                        deleteRecursively()
-                        mkdirs()
-                    }
-                    val outputTemplate = File(tempDir, "video_%(epoch)s.mp4").absolutePath
+                    val outputTemplate = File(tempDir, "video.%(ext)s").absolutePath
 
                     val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
                     val request = requestClass.getConstructor(String::class.java).newInstance(url)
@@ -128,10 +142,18 @@ class MainActivity : AppCompatActivity() {
                     addOption.invoke(request, "-o", outputTemplate)
 
                     val dl = YoutubeDL.getInstance()
-                    invokeDownload(dl, request)
+                    runBlocking {
+                        invokeDownloadSuspend(dl, request)
+                    }
 
-                    val downloadedFile = findDownloadedFile(tempDir)
-                        ?: throw IllegalStateException("Файл после скачивания не найден")
+                    val searchDirs = listOfNotNull(
+                        tempDir,
+                        cacheDir,
+                        filesDir,
+                        getExternalFilesDir(null)
+                    )
+                    val downloadedFile = findNewestDownloadedFile(searchDirs, startTime)
+                        ?: throw IllegalStateException("Файл не создан (проверь ссылку/VPN/интернет)")
 
                     val finalMp4 = ensureMp4Extension(downloadedFile)
 
@@ -140,6 +162,9 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val savedLocation = saveToGalleryOnly(finalMp4)
+                    if (finalMp4.parentFile == tempDir || finalMp4.parentFile == cacheDir) {
+                        finalMp4.delete()
+                    }
                     tempDir.deleteRecursively()
 
                     runOnUiThread {
@@ -147,7 +172,7 @@ class MainActivity : AppCompatActivity() {
                         downloadBtn.isEnabled = true
                     }
                 } catch (e: Throwable) {
-                    val cause = e.cause ?: e
+                    val cause = unwrapThrowable(e)
                     runOnUiThread {
                         statusText.text = "Ошибка: ${cause.message ?: cause::class.java.simpleName}"
                         downloadBtn.isEnabled = true
@@ -157,11 +182,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun findDownloadedFile(dir: File): File? {
-        val files = dir.listFiles()
-            ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
-            ?.sortedByDescending { it.lastModified() }
-        return files?.firstOrNull()
+    private fun unwrapThrowable(t: Throwable): Throwable {
+        var cur: Throwable? = t
+        while (cur is InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException
+        }
+        return cur ?: t
+    }
+
+    private fun findNewestDownloadedFile(dirs: List<File>, minModifiedMs: Long): File? {
+        val candidates = mutableListOf<File>()
+        for (dir in dirs) {
+            if (!dir.exists()) continue
+            dir.walkTopDown()
+                .filter { it.isFile }
+                .filter { f ->
+                    val name = f.name.lowercase()
+                    !name.endsWith(".ytdl") &&
+                        !name.endsWith(".temp") &&
+                        !name.endsWith(".tmp") &&
+                        !name.contains("yt-dlp") &&
+                        !name.contains("ffmpeg") &&
+                        !name.contains("aria2") &&
+                        !name.contains("python") &&
+                        f.lastModified() >= minModifiedMs &&
+                        f.length() > 0L
+                }
+                .forEach { candidates.add(it) }
+        }
+        return candidates.maxByOrNull { it.lastModified() }
     }
 
     private fun ensureMp4Extension(file: File): File {
@@ -240,23 +289,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun invokeDownload(dl: YoutubeDL, request: Any) {
+    private suspend fun invokeDownloadSuspend(dl: YoutubeDL, request: Any) {
         val methods = dl.javaClass.methods.filter { it.name == "download" }
-        val sixParamMethod = methods.firstOrNull { it.parameterCount == 6 }
+        val targetMethod = methods.firstOrNull { it.parameterCount == 6 }
+            ?: methods.minByOrNull { it.parameterCount }
+            ?: throw IllegalStateException("Метод download не найден в YoutubeDL")
 
-        if (sixParamMethod != null) {
-            val args = buildArgsForMethod(sixParamMethod, request)
-            sixParamMethod.invoke(dl, *args)
+        val hasContinuation = targetMethod.parameterTypes.any { it == Continuation::class.java }
+        if (!hasContinuation) {
+            val args = buildArgsForMethod(targetMethod, request, null)
+            targetMethod.invoke(dl, *args)
             return
         }
 
-        val fallbackMethod = methods.minByOrNull { it.parameterCount }
-            ?: throw IllegalStateException("Метод download не найден в YoutubeDL")
-        val args = buildArgsForMethod(fallbackMethod, request)
-        fallbackMethod.invoke(dl, *args)
+        suspendCoroutine<Any?> { cont ->
+            try {
+                val args = buildArgsForMethod(targetMethod, request, cont)
+                val res = targetMethod.invoke(dl, *args)
+                if (res != kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED) {
+                    cont.resume(res)
+                }
+            } catch (e: Throwable) {
+                cont.resumeWithException(unwrapThrowable(e))
+            }
+        }
     }
 
-    private fun buildArgsForMethod(method: Method, request: Any): Array<Any?> {
+    private fun buildArgsForMethod(
+        method: Method,
+        request: Any,
+        continuation: Continuation<Any?>?
+    ): Array<Any?> {
         return method.parameterTypes.mapIndexed { index, paramType ->
             when {
                 paramType.isInstance(request) -> request
@@ -266,7 +329,7 @@ class MainActivity : AppCompatActivity() {
                 paramType == Int::class.java || paramType == java.lang.Integer::class.java -> 0
                 paramType == Long::class.java || paramType == java.lang.Long::class.java -> 0L
                 paramType == Boolean::class.java || paramType == java.lang.Boolean::class.java -> false
-                paramType == Continuation::class.java -> object : Continuation<Any?> {
+                paramType == Continuation::class.java -> continuation ?: object : Continuation<Any?> {
                     override val context: CoroutineContext = EmptyCoroutineContext
                     override fun resumeWith(result: Result<Any?>) {
                         result.exceptionOrNull()?.let { throw it }
