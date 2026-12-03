@@ -1,9 +1,13 @@
 package com.example.videodownloader
 
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.farimarwat.library.YoutubeDL
@@ -15,30 +19,71 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val scrollView = ScrollView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
+            setPadding(48, 64, 48, 64)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val inputBackground = GradientDrawable().apply {
+            setColor(Color.parseColor("#F2F4F7"))
+            cornerRadius = 24f
+            setStroke(3, Color.parseColor("#CBD5E1"))
         }
 
         val urlInput = EditText(this).apply {
-            hint = "Вставь ссылку на видео"
+            hint = "Вставь ссылку на видео сюда"
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.BLACK)
+            textSize = 16f
             setSingleLine(true)
+            background = inputBackground
+            setPadding(36, 32, 36, 32)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 32
+            }
         }
 
         val downloadBtn = Button(this).apply {
             text = "Скачать"
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = 36
+            }
         }
 
         val statusText = TextView(this).apply {
-            setPadding(0, 36, 0, 0)
-            textSize = 15f
             text = "Готово к работе"
+            setTextColor(Color.DKGRAY)
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
 
         layout.addView(urlInput)
         layout.addView(downloadBtn)
         layout.addView(statusText)
-        setContentView(layout)
+        scrollView.addView(layout)
+        setContentView(scrollView)
 
         downloadBtn.setOnClickListener {
             val url = urlInput.text.toString().trim()
