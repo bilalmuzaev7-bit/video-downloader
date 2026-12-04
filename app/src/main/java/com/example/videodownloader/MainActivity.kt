@@ -326,7 +326,7 @@ class MainActivity : AppCompatActivity() {
         val fileName = if (sourceFile.name.lowercase().endsWith(".mp4")) {
             sourceFile.name
         } else {
-            "${file.nameWithoutExtension}.mp4"
+            "${sourceFile.nameWithoutExtension}.mp4"
         }
         val relativeDir = "${Environment.DIRECTORY_MOVIES}/VideoDownloader"
 
