@@ -32,6 +32,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var isDownloading = false
 
+    @Volatile
+    private var isYtDlpUpdated = false
+
     private val formats = listOf(
         "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "bestvideo+bestaudio/best",
@@ -148,6 +151,7 @@ class MainActivity : AppCompatActivity() {
 
                 try {
                     ensureInitialized()
+                    updateYtDlpIfNeeded()
 
                     var downloadedFile: File? = null
                     var lastError: Throwable? = null
@@ -224,6 +228,19 @@ class MainActivity : AppCompatActivity() {
         try {
             FFmpeg.getInstance().init(applicationContext)
         } catch (_: Throwable) {
+        }
+    }
+
+    private fun updateYtDlpIfNeeded() {
+        if (isYtDlpUpdated) return
+        runOnUiThread {
+            setStatus("Обновляю yt-dlp...")
+        }
+        try {
+            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+            isYtDlpUpdated = true
+        } catch (_: Throwable) {
+            // Если обновление не удалось (например, недоступен GitHub), пробуем скачать с текущей версией
         }
     }
 
@@ -309,7 +326,7 @@ class MainActivity : AppCompatActivity() {
         val fileName = if (sourceFile.name.lowercase().endsWith(".mp4")) {
             sourceFile.name
         } else {
-            "${sourceFile.nameWithoutExtension}.mp4"
+            "${file.nameWithoutExtension}.mp4"
         }
         val relativeDir = "${Environment.DIRECTORY_MOVIES}/VideoDownloader"
 
