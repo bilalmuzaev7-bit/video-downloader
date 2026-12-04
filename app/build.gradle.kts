@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ytdlVersion = "0.17.2"
+
 android {
     namespace = "com.example.videodownloader"
     compileSdk = 35
@@ -45,5 +47,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("io.github.farimarwat:youtubedl-boom:1.0.24")
+    implementation("io.github.junkfood02.youtubedl-android:library:$ytdlVersion")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlVersion")
 }
