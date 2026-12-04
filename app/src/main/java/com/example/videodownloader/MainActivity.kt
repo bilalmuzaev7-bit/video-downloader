@@ -256,7 +256,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Throwable) {
-                // Если уже инициализировано — продолжаем
             }
         }
     }
@@ -278,14 +277,15 @@ class MainActivity : AppCompatActivity() {
         return request
     }
 
-    private fun createFlexFunctionProxy(className: String): Any? {
+    private fun createKotlinFunctionProxy(className: String, expectedArity: Int): Any? {
         return try {
             val fnClass = Class.forName(className)
             Proxy.newProxyInstance(
                 fnClass.classLoader,
                 arrayOf(fnClass)
             ) { _, method, args ->
-                if (method.name == "onProgress" && args != null && args.isNotEmpty()) {
+                val argCount = args?.size ?: 0
+                if (method.name == "onProgress" && argCount > 0 && args != null) {
                     val first = args[0]
                     if (first is Number) {
                         val pct = first.toFloat().toInt().coerceIn(0, 100)
@@ -294,7 +294,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                defaultReturnValue(method.returnType)
+                if (method.name == "invoke" && argCount != expectedArity) {
+                    defaultReturnValue(method.returnType)
+                } else {
+                    defaultReturnValue(method.returnType)
+                }
             }
         } catch (_: Throwable) {
             null
@@ -312,13 +316,7 @@ class MainActivity : AppCompatActivity() {
             Float::class.java, java.lang.Float::class.java -> 0f
             Double::class.java, java.lang.Double::class.java -> 0.0
             Char::class.java, java.lang.Character::class.java -> '\u0000'
-            else -> {
-                if (returnType.name == "kotlin.Unit") {
-                    Unit
-                } else {
-                    null
-                }
-            }
+            else -> if (returnType.name == "kotlin.Unit") Unit else null
         }
     }
 
@@ -333,18 +331,28 @@ class MainActivity : AppCompatActivity() {
                 .thenBy { it.parameterCount }
         )
 
-        val fn3 = createFlexFunctionProxy("kotlin.jvm.functions.Function3")
-        val fn2 = createFlexFunctionProxy("kotlin.jvm.functions.Function2")
-        val fn1 = createFlexFunctionProxy("kotlin.jvm.functions.Function1")
+        val fn3 = createKotlinFunctionProxy("kotlin.jvm.functions.Function3", 3)
+        val fn2 = createKotlinFunctionProxy("kotlin.jvm.functions.Function2", 2)
+        val fn1A = createKotlinFunctionProxy("kotlin.jvm.functions.Function1", 1)
+        val fn1B = createKotlinFunctionProxy("kotlin.jvm.functions.Function1", 1)
+        val fn1C = createKotlinFunctionProxy("kotlin.jvm.functions.Function1", 1)
 
         var lastError: Throwable? = null
         for (method in ordered) {
-            try {
-                val args = buildArgsForDownloadMethod(method, request, fn3, fn2, fn1)
-                method.invoke(dl, *args)
-                return
-            } catch (e: Throwable) {
-                lastError = unwrapThrowable(e)
+            for (useNonNullCallbacks in listOf(true, false)) {
+                try {
+                    val args = buildArgsForDownloadMethod(
+                        method = method,
+                        request = request,
+                        fn3 = if (useNonNullCallbacks) fn3 else null,
+                        fn2 = if (useNonNullCallbacks) fn2 else null,
+                        fn1List = if (useNonNullCallbacks) listOfNotNull(fn1A, fn1B, fn1C) else emptyList()
+                    )
+                    method.invoke(dl, *args)
+                    return
+                } catch (e: Throwable) {
+                    lastError = unwrapThrowable(e)
+                }
             }
         }
         throw lastError ?: IllegalStateException("Не удалось вызвать YoutubeDL.download")
@@ -355,9 +363,9 @@ class MainActivity : AppCompatActivity() {
         request: Any,
         fn3: Any?,
         fn2: Any?,
-        fn1: Any?
+        fn1List: List<Any>
     ): Array<Any?> {
-        var fn1Used = 0
+        var fn1Idx = 0
         return method.parameterTypes.mapIndexed { index, paramType ->
             when {
                 paramType.isInstance(request) -> request
@@ -365,8 +373,9 @@ class MainActivity : AppCompatActivity() {
                 paramType.name.contains("Function3") -> fn3 ?: createInterfaceNoop(paramType)
                 paramType.name.contains("Function2") -> fn2 ?: createInterfaceNoop(paramType)
                 paramType.name.contains("Function1") -> {
-                    fn1Used++
-                    fn1 ?: createInterfaceNoop(paramType)
+                    val item = fn1List.getOrNull(fn1Idx)
+                    fn1Idx++
+                    item ?: createInterfaceNoop(paramType)
                 }
                 paramType.isInterface -> createInterfaceNoop(paramType)
                 paramType == Int::class.java || paramType == java.lang.Integer::class.java -> 0
