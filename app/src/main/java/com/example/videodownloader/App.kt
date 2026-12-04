@@ -2,8 +2,9 @@ package com.example.videodownloader
 
 import android.app.Application
 import android.util.Log
-import com.farimarwat.library.YoutubeDL
-import com.farimarwat.library.YoutubeDLException
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 
 class App : Application() {
 
@@ -11,10 +12,9 @@ class App : Application() {
         super.onCreate()
         try {
             YoutubeDL.getInstance().init(this)
+            FFmpeg.getInstance().init(this)
         } catch (e: YoutubeDLException) {
-            Log.e("App", "YoutubeDL init failed", e)
-        } catch (e: Exception) {
-            Log.e("App", "Unexpected init error", e)
+            Log.e("App", "Failed to initialize YoutubeDL/FFmpeg", e)
         }
     }
 }
