@@ -187,7 +187,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (e: Throwable) {
                     val cause = unwrapThrowable(e)
-                    val msg = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.java.simpleName
+                    val msg = formatFriendlyError(cause)
                     runOnUiThread {
                         setStatus("Ошибка: $msg")
                     }
@@ -218,6 +218,15 @@ class MainActivity : AppCompatActivity() {
             cur = cur.targetException
         }
         return cur ?: t
+    }
+
+    private fun formatFriendlyError(cause: Throwable): String {
+        val raw = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.java.simpleName
+        return if (raw.contains("Wrong number of arguments", ignoreCase = true)) {
+            "Несовпадение сигнатуры вызова движка. Проверь сеть/VPN или другую ссылку."
+        } else {
+            raw
+        }
     }
 
     private fun ensureEngineInitialized(dl: YoutubeDL) {
