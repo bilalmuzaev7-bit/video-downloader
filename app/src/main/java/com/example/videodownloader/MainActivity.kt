@@ -17,11 +17,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import com.farimarwat.library.YoutubeDL
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.io.FileInputStream
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -33,8 +33,8 @@ class MainActivity : AppCompatActivity() {
     private var isDownloading = false
 
     private val formats = listOf(
-        "best[ext=mp4]/best",
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "bestvideo+bestaudio/best",
         null
     )
 
@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 20f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 bottomMargin = 28
             }
@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(36, 32, 36, 32)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 bottomMargin = 24
             }
@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 16f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 bottomMargin = 32
             }
@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
 
@@ -147,8 +147,7 @@ class MainActivity : AppCompatActivity() {
                 val startTime = System.currentTimeMillis() - 3000L
 
                 try {
-                    val dl = YoutubeDL.getInstance()
-                    initEngine(dl)
+                    ensureInitialized()
 
                     var downloadedFile: File? = null
                     var lastError: Throwable? = null
@@ -159,23 +158,31 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         try {
-                            val outTemplate = File(workDir, "clip_${index}_%(epoch)s.mp4").absolutePath
-                            val request = buildRequest(url, outTemplate, fmt)
-                            runDownload(dl, request)
+                            val outTemplate = File(workDir, "video_${index}_%(epoch)s.%(ext)s").absolutePath
+                            val request = YoutubeDLRequest(url).apply {
+                                if (!fmt.isNullOrBlank()) {
+                                    addOption("-f", fmt)
+                                }
+                                addOption("--merge-output-format", "mp4")
+                                addOption("--no-playlist")
+                                addOption("-o", outTemplate)
+                            }
 
-                            val candidate = waitAndFindVideo(workDir, startTime)
-                            if (candidate != null && isValidPlayableMp4(candidate)) {
+                            YoutubeDL.getInstance().execute(request)
+
+                            val candidate = findVideoFile(workDir, startTime)
+                            if (candidate != null && isValidPlayableVideo(candidate)) {
                                 downloadedFile = candidate
                                 break
                             }
                         } catch (e: Throwable) {
-                            lastError = unwrap(e)
+                            lastError = e
                         }
                     }
 
                     val validFile = downloadedFile
                         ?: throw (lastError ?: IllegalStateException(
-                            "Не удалось скачать воспроизводимое видео. Проверь ссылку и сеть/VPN."
+                            "Не удалось скачать воспроизводимое видео"
                         ))
 
                     val mp4File = ensureMp4Extension(validFile)
@@ -190,8 +197,7 @@ class MainActivity : AppCompatActivity() {
                         setStatus("Готово:\n$savedPath")
                     }
                 } catch (e: Throwable) {
-                    val cause = unwrap(e)
-                    val message = cause.message?.takeIf { it.isNotBlank() } ?: cause::class.java.simpleName
+                    val message = e.message?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
                     runOnUiThread {
                         setStatus("Ошибка: $message")
                     }
@@ -210,90 +216,18 @@ class MainActivity : AppCompatActivity() {
         statusText.text = text
     }
 
-    private fun unwrap(t: Throwable): Throwable {
-        var current: Throwable? = t
-        while (current is InvocationTargetException && current.targetException != null) {
-            current = current.targetException
+    private fun ensureInitialized() {
+        try {
+            YoutubeDL.getInstance().init(applicationContext)
+        } catch (_: Throwable) {
         }
-        return current ?: t
-    }
-
-    private fun initEngine(dl: YoutubeDL) {
-        for (method in dl.javaClass.methods.filter { it.name == "init" }) {
-            try {
-                when (method.parameterCount) {
-                    0 -> {
-                        method.invoke(dl)
-                        return
-                    }
-                    1 -> {
-                        if (method.parameterTypes[0].isInstance(applicationContext)) {
-                            method.invoke(dl, applicationContext)
-                            return
-                        }
-                    }
-                }
-            } catch (_: Throwable) {
-            }
+        try {
+            FFmpeg.getInstance().init(applicationContext)
+        } catch (_: Throwable) {
         }
     }
 
-    private fun buildRequest(url: String, outputTemplate: String, formatSpec: String?): Any {
-        val requestClass = Class.forName("com.farimarwat.commons.YoutubeDLRequest")
-        val request = requestClass.getConstructor(String::class.java).newInstance(url)
-        val addOption = requestClass.getMethod("addOption", String::class.java, String::class.java)
-
-        if (!formatSpec.isNullOrBlank()) {
-            addOption.invoke(request, "-f", formatSpec)
-        }
-        addOption.invoke(request, "--merge-output-format", "mp4")
-        addOption.invoke(request, "--no-playlist")
-        addOption.invoke(request, "-o", outputTemplate)
-        return request
-    }
-
-    private fun runDownload(dl: YoutubeDL, request: Any) {
-        val methods = dl.javaClass.methods
-            .filter { it.name == "download" }
-            .sortedBy { it.parameterCount }
-
-        if (methods.isEmpty()) {
-            throw IllegalStateException("Метод download не найден")
-        }
-
-        var lastError: Throwable? = null
-
-        for (method in methods) {
-            try {
-                val args = buildDownloadArgs(method, request)
-                method.invoke(dl, *args)
-                return
-            } catch (e: Throwable) {
-                lastError = unwrap(e)
-            }
-        }
-
-        throw lastError ?: IllegalStateException("Ошибка вызова YoutubeDL.download")
-    }
-
-    private fun buildDownloadArgs(method: Method, request: Any): Array<Any?> {
-        return method.parameterTypes.mapIndexed { idx, type ->
-            when {
-                type.isInstance(request) -> request
-                type == String::class.java -> "job_${System.currentTimeMillis()}"
-                type.isInterface -> null
-                type == Int::class.java || type == java.lang.Integer::class.java -> 0
-                type == Long::class.java || type == java.lang.Long::class.java -> 0L
-                type == Float::class.java || type == java.lang.Float::class.java -> 0f
-                type == Double::class.java || type == java.lang.Double::class.java -> 0.0
-                type == Boolean::class.java || type == java.lang.Boolean::class.java -> false
-                idx == 0 -> request
-                else -> null
-            }
-        }.toTypedArray()
-    }
-
-    private fun waitAndFindVideo(workDir: File, minModifiedMs: Long): File? {
+    private fun findVideoFile(workDir: File, minModifiedMs: Long): File? {
         @Suppress("DEPRECATION")
         val searchRoots = buildList {
             add(workDir)
@@ -302,7 +236,7 @@ class MainActivity : AppCompatActivity() {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let { add(it) }
         }.distinct()
 
-        val deadline = SystemClock.elapsedRealtime() + 6000L
+        val deadline = SystemClock.elapsedRealtime() + 4000L
         var bestFile: File? = null
         var lastSize = -1L
 
@@ -343,11 +277,11 @@ class MainActivity : AppCompatActivity() {
             if (SystemClock.elapsedRealtime() >= deadline) {
                 return bestFile
             }
-            SystemClock.sleep(400L)
+            SystemClock.sleep(300L)
         }
     }
 
-    private fun isValidPlayableMp4(file: File): Boolean {
+    private fun isValidPlayableVideo(file: File): Boolean {
         if (!file.exists() || file.length() <= 100_000L) return false
         val retriever = MediaMetadataRetriever()
         return try {
@@ -375,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         val fileName = if (sourceFile.name.lowercase().endsWith(".mp4")) {
             sourceFile.name
         } else {
-            "${sourceFile.name}.mp4"
+            "${sourceFile.nameWithoutExtension}.mp4"
         }
         val relativeDir = "${Environment.DIRECTORY_MOVIES}/VideoDownloader"
 
