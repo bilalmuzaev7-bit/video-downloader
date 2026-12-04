@@ -8,6 +8,7 @@ import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.ViewGroup
 import android.widget.Button
@@ -21,7 +22,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
-import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -144,7 +144,7 @@ class MainActivity : AppCompatActivity() {
                     deleteRecursively()
                     mkdirs()
                 }
-                val startTime = System.currentTimeMillis() - 2000L
+                val startTime = System.currentTimeMillis() - 3000L
 
                 try {
                     val dl = YoutubeDL.getInstance()
@@ -163,7 +163,7 @@ class MainActivity : AppCompatActivity() {
                             val request = buildRequest(url, outTemplate, fmt)
                             runDownload(dl, request)
 
-                            val candidate = findValidVideo(workDir, startTime)
+                            val candidate = waitAndFindVideo(workDir, startTime)
                             if (candidate != null && isValidPlayableMp4(candidate)) {
                                 downloadedFile = candidate
                                 break
@@ -174,7 +174,9 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     val validFile = downloadedFile
-                        ?: throw (lastError ?: IllegalStateException("Не удалось скачать валидное MP4-видео"))
+                        ?: throw (lastError ?: IllegalStateException(
+                            "Не удалось скачать воспроизводимое видео. Проверь ссылку и сеть/VPN."
+                        ))
 
                     val mp4File = ensureMp4Extension(validFile)
 
@@ -262,28 +264,24 @@ class MainActivity : AppCompatActivity() {
         var lastError: Throwable? = null
 
         for (method in methods) {
-            // Сначала пробуем передать null для коллбэков (работает, если параметры nullable),
-            // затем — безопасный прокси при необходимости.
-            for (useProxy in listOf(false, true)) {
-                try {
-                    val args = buildDownloadArgs(method, request, useProxy)
-                    method.invoke(dl, *args)
-                    return
-                } catch (e: Throwable) {
-                    lastError = unwrap(e)
-                }
+            try {
+                val args = buildDownloadArgs(method, request)
+                method.invoke(dl, *args)
+                return
+            } catch (e: Throwable) {
+                lastError = unwrap(e)
             }
         }
 
         throw lastError ?: IllegalStateException("Ошибка вызова YoutubeDL.download")
     }
 
-    private fun buildDownloadArgs(method: Method, request: Any, useProxy: Boolean): Array<Any?> {
+    private fun buildDownloadArgs(method: Method, request: Any): Array<Any?> {
         return method.parameterTypes.mapIndexed { idx, type ->
             when {
                 type.isInstance(request) -> request
                 type == String::class.java -> "job_${System.currentTimeMillis()}"
-                type.isInterface -> if (useProxy) createSafeProxy(type) else null
+                type.isInterface -> null
                 type == Int::class.java || type == java.lang.Integer::class.java -> 0
                 type == Long::class.java || type == java.lang.Long::class.java -> 0L
                 type == Float::class.java || type == java.lang.Float::class.java -> 0f
@@ -295,46 +293,58 @@ class MainActivity : AppCompatActivity() {
         }.toTypedArray()
     }
 
-    private fun createSafeProxy(iface: Class<*>): Any {
-        return Proxy.newProxyInstance(
-            iface.classLoader,
-            arrayOf(iface)
-        ) { _, method, args ->
-            if (method.name == "onProgress" && args != null && args.isNotEmpty()) {
-                val progress = args[0]
-                if (progress is Number) {
-                    val pct = progress.toFloat().toInt().coerceIn(0, 100)
-                    runOnUiThread {
-                        setStatus("Скачиваю: $pct%")
+    private fun waitAndFindVideo(workDir: File, minModifiedMs: Long): File? {
+        @Suppress("DEPRECATION")
+        val searchRoots = buildList {
+            add(workDir)
+            add(cacheDir)
+            add(filesDir)
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let { add(it) }
+        }.distinct()
+
+        val deadline = SystemClock.elapsedRealtime() + 6000L
+        var bestFile: File? = null
+        var lastSize = -1L
+
+        while (true) {
+            val found = searchRoots
+                .asSequence()
+                .filter { it.exists() }
+                .flatMap { root ->
+                    if (root == cacheDir) {
+                        root.listFiles()?.asSequence()?.filter { it != workDir }?.flatMap { child ->
+                            if (child.isDirectory) child.walkTopDown() else sequenceOf(child)
+                        } ?: emptySequence()
+                    } else {
+                        root.walkTopDown()
                     }
                 }
-            }
-            when (method.returnType) {
-                Void.TYPE -> null
-                Boolean::class.java, java.lang.Boolean::class.java -> false
-                Int::class.java, java.lang.Integer::class.java -> 0
-                Long::class.java, java.lang.Long::class.java -> 0L
-                Float::class.java, java.lang.Float::class.java -> 0f
-                Double::class.java, java.lang.Double::class.java -> 0.0
-                else -> if (method.returnType.name == "kotlin.Unit") Unit else null
-            }
-        }
-    }
+                .filter { it.isFile }
+                .filter { file ->
+                    val name = file.name.lowercase()
+                    !name.endsWith(".part") &&
+                        !name.endsWith(".ytdl") &&
+                        !name.endsWith(".temp") &&
+                        !name.endsWith(".tmp") &&
+                        file.lastModified() >= minModifiedMs &&
+                        file.length() > 100_000L
+                }
+                .maxByOrNull { it.length() }
 
-    private fun findValidVideo(dir: File, minModifiedMs: Long): File? {
-        if (!dir.exists()) return null
-        return dir.walkTopDown()
-            .filter { it.isFile }
-            .filter { file ->
-                val name = file.name.lowercase()
-                !name.endsWith(".part") &&
-                    !name.endsWith(".ytdl") &&
-                    !name.endsWith(".temp") &&
-                    !name.endsWith(".tmp") &&
-                    file.lastModified() >= minModifiedMs &&
-                    file.length() > 100_000L
+            if (found != null) {
+                val currentSize = found.length()
+                if (bestFile?.absolutePath == found.absolutePath && currentSize == lastSize) {
+                    return found
+                }
+                bestFile = found
+                lastSize = currentSize
             }
-            .maxByOrNull { it.length() }
+
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                return bestFile
+            }
+            SystemClock.sleep(400L)
+        }
     }
 
     private fun isValidPlayableMp4(file: File): Boolean {
