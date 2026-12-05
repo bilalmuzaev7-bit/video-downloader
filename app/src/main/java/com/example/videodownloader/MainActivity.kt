@@ -92,6 +92,27 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
+                bottomMargin = 20
+            }
+        }
+
+        val cookiesFile = File(filesDir, "ig_cookies.txt")
+        val cookiesInput = EditText(this).apply {
+            hint = "Необязательно: вставь содержимое cookies.txt для Instagram"
+            setHintTextColor(Color.GRAY)
+            setTextColor(Color.BLACK)
+            textSize = 13f
+            minLines = 2
+            maxLines = 4
+            background = inputBackground
+            setPadding(36, 24, 36, 24)
+            if (cookiesFile.exists()) {
+                setText(cookiesFile.readText())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
                 bottomMargin = 24
             }
         }
@@ -119,6 +140,7 @@ class MainActivity : AppCompatActivity() {
 
         layout.addView(titleText)
         layout.addView(urlInput)
+        layout.addView(cookiesInput)
         layout.addView(downloadBtn)
         layout.addView(statusText)
         scrollView.addView(layout)
@@ -137,6 +159,15 @@ class MainActivity : AppCompatActivity() {
                 setStatus("Вставь корректную ссылку")
                 return@setOnClickListener
             }
+
+            val cookiesRaw = cookiesInput.text.toString().trim()
+            if (cookiesRaw.isNotEmpty()) {
+                cookiesFile.writeText(cookiesRaw + "\n")
+            } else if (cookiesFile.exists()) {
+                cookiesFile.delete()
+            }
+
+            val activeCookiesFile = cookiesFile.takeIf { it.exists() && it.length() > 10L }
 
             isDownloading = true
             downloadBtn.isEnabled = false
@@ -166,6 +197,9 @@ class MainActivity : AppCompatActivity() {
                             val request = YoutubeDLRequest(url).apply {
                                 if (!fmt.isNullOrBlank()) {
                                     addOption("-f", fmt)
+                                }
+                                if (activeCookiesFile != null) {
+                                    addOption("--cookies", activeCookiesFile.absolutePath)
                                 }
                                 addOption("--merge-output-format", "mp4")
                                 addOption("--no-playlist")
@@ -240,7 +274,6 @@ class MainActivity : AppCompatActivity() {
             YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
             isYtDlpUpdated = true
         } catch (_: Throwable) {
-            // Если обновление не удалось (например, недоступен GitHub), пробуем скачать с текущей версией
         }
     }
 
